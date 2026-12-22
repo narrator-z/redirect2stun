@@ -35,16 +35,16 @@ export default {
       }
 
       // --- 3. 域名转换逻辑 ---
-      const MAIN_DOMAIN_A = env.MAIN_DOMAIN_A;
-      const MAIN_DOMAIN_B = env.MAIN_DOMAIN_B;
+      const MAIN_DOMAIN_A = env.MAIN_DOMAIN_A.toLowerCase();
+      const MAIN_DOMAIN_B = env.MAIN_DOMAIN_B.toLowerCase();
 
       let targetHost = MAIN_DOMAIN_B;
-      if (hostname !== MAIN_DOMAIN_A && hostname.endsWith(MAIN_DOMAIN_A)) {
-        const subdomain = hostname.replace(`.${MAIN_DOMAIN_A}`, "").replace(/^\./, "");
+      if (hostname !== MAIN_DOMAIN_A && hostname.endsWith(`.${MAIN_DOMAIN_A}`)) {
+        const subdomain = hostname.slice(0, -(MAIN_DOMAIN_A.length + 1));
         targetHost = `${subdomain}.${MAIN_DOMAIN_B}`;
       }
 
-      const redirectUrl = new URL(`https://${targetHost}:${targetPort}${pathname}${search}`);
+      const targetUrl = new URL(`https://${targetHost}:${targetPort}${pathname}${search}`);
 
       // --- 4. 响应头 (强制不缓存) ---
       const commonHeaders = {
@@ -55,12 +55,46 @@ export default {
         "Access-Control-Allow-Origin": "*",
       };
 
-      // --- 5. 执行跳转 ---
+      // --- 5. WebSocket (wss://) 反向代理透传 ---
+      const upgradeHeader = request.headers.get("Upgrade");
+      if (upgradeHeader && upgradeHeader.toLowerCase() === "websocket") {
+        const proxyHeaders = new Headers(request.headers);
+        proxyHeaders.set("Host", `${targetHost}:${targetPort}`);
+        proxyHeaders.set("X-Forwarded-Host", hostname);
+        proxyHeaders.set("X-Forwarded-Proto", "wss");
+        if (clientIP) {
+          proxyHeaders.set("X-Forwarded-For", clientIP);
+        }
+
+        const proxyRequest = new Request(targetUrl.toString(), {
+          method: request.method,
+          headers: proxyHeaders,
+          redirect: "manual",
+        });
+
+        const upstreamResponse = await fetch(proxyRequest);
+
+        // 101 握手响应直接返回（Workers 不允许修改 101 的 status，保留 webSocket 与头部）
+        if (upstreamResponse.webSocket) {
+          const responseHeaders = new Headers(upstreamResponse.headers);
+          responseHeaders.set("Access-Control-Allow-Origin", "*");
+          return new Response(null, {
+            status: upstreamResponse.status,
+            statusText: upstreamResponse.statusText,
+            webSocket: upstreamResponse.webSocket,
+            headers: responseHeaders,
+          });
+        }
+
+        return upstreamResponse;
+      }
+
+      // --- 6. 普通 HTTP/HTTPS 请求保持 307 跳转 ---
       return new Response(null, {
         status: 307,
         headers: {
           ...commonHeaders,
-          "Location": redirectUrl.href,
+          "Location": targetUrl.href,
         },
       });
     } catch (e) {
