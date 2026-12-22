@@ -2,5 +2,11 @@ name = "redirect-https"
 main = "worker.js"
 compatibility_date = "2026-03-13"
 
-# vars、kv_namespaces、routes 等在 Cloudflare Dashboard 中配置
-# 此处不定义它们，wrangler deploy 就不会覆盖远程设置
+[vars]
+MAIN_DOMAIN_A = "260123.xyz"
+MAIN_DOMAIN_B = "230126.best"
+DEFAULT_V6_PORT = "50443"
+
+[[kv_namespaces]]
+binding = "STUN_HTTPS"
+id = "b466232a635a46cfbe6fc5145b8fbd37"
