@@ -60,6 +60,7 @@ export default {
       if (upgradeHeader && upgradeHeader.toLowerCase() === "websocket") {
         const proxyHeaders = new Headers(request.headers);
         proxyHeaders.delete("Host");
+        proxyHeaders.delete("Sec-WebSocket-Extensions");
         proxyHeaders.set("X-Forwarded-Host", hostname);
         proxyHeaders.set("X-Forwarded-Proto", "wss");
         if (clientIP) {
