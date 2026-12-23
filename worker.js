@@ -65,43 +65,62 @@ export default {
         if (clientIP) {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
-
+    
         const upstreamResponse = await fetch(targetUrl.toString(), {
           method: request.method,
           headers: proxyHeaders,
         });
-
+    
         const upstreamWs = upstreamResponse.webSocket;
         if (!upstreamWs) {
           return upstreamResponse;
         }
         upstreamWs.accept();
-
+    
         const [clientWs, serverWs] = Object.values(new WebSocketPair());
         serverWs.accept();
-
+    
+        const pendingToUpstream = [];
+        let upstreamReady = true;
+    
         serverWs.addEventListener("message", (event) => {
-          try {
-            upstreamWs.send(event.data);
-          } catch (_) {}
+          if (upstreamReady) {
+            try {
+              upstreamWs.send(event.data);
+              return;
+            } catch (_) {
+              upstreamReady = false;
+            }
+          }
+          pendingToUpstream.push(event.data);
         });
-
+    
         upstreamWs.addEventListener("message", (event) => {
           try {
             serverWs.send(event.data);
           } catch (_) {}
         });
-
+    
+        let closed = false;
         const closeBoth = (code, reason) => {
-          try { serverWs.close(code || 1000, reason || ""); } catch (_) {}
-          try { upstreamWs.close(code || 1000, reason || ""); } catch (_) {}
+          if (closed) return;
+          closed = true;
+          const safeCode = code && code >= 1000 && code !== 1005 && code !== 1006 ? code : 1000;
+          try { serverWs.close(safeCode, reason || ""); } catch (_) {}
+          try { upstreamWs.close(safeCode, reason || ""); } catch (_) {}
         };
-
+    
         serverWs.addEventListener("close", (e) => closeBoth(e.code, e.reason));
         upstreamWs.addEventListener("close", (e) => closeBoth(e.code, e.reason));
         serverWs.addEventListener("error", () => closeBoth(1011, "client error"));
         upstreamWs.addEventListener("error", () => closeBoth(1011, "upstream error"));
-
+    
+        // 排空缓冲
+        while (pendingToUpstream.length > 0 && upstreamReady) {
+          const item = pendingToUpstream.shift();
+          try { upstreamWs.send(item); } catch (_) { upstreamReady = false; }
+        }
+    
         return new Response(null, {
           status: 101,
           webSocket: clientWs,
