@@ -65,24 +65,24 @@ export default {
         if (clientIP) {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
-    
+
         const upstreamResponse = await fetch(targetUrl.toString(), {
           method: request.method,
           headers: proxyHeaders,
         });
-    
+
         const upstreamWs = upstreamResponse.webSocket;
         if (!upstreamWs) {
           return upstreamResponse;
         }
         upstreamWs.accept();
-    
+
         const [clientWs, serverWs] = Object.values(new WebSocketPair());
         serverWs.accept();
-    
+
         const pendingToUpstream = [];
         let upstreamReady = true;
-    
+
         serverWs.addEventListener("message", (event) => {
           if (upstreamReady) {
             try {
@@ -94,13 +94,13 @@ export default {
           }
           pendingToUpstream.push(event.data);
         });
-    
+
         upstreamWs.addEventListener("message", (event) => {
           try {
             serverWs.send(event.data);
           } catch (_) {}
         });
-    
+
         let closed = false;
         const closeBoth = (code, reason) => {
           if (closed) return;
@@ -109,28 +109,36 @@ export default {
           try { serverWs.close(safeCode, reason || ""); } catch (_) {}
           try { upstreamWs.close(safeCode, reason || ""); } catch (_) {}
         };
-    
+
         serverWs.addEventListener("close", (e) => closeBoth(e.code, e.reason));
         upstreamWs.addEventListener("close", (e) => closeBoth(e.code, e.reason));
         serverWs.addEventListener("error", () => closeBoth(1011, "client error"));
         upstreamWs.addEventListener("error", () => closeBoth(1011, "upstream error"));
-    
-        // 排空缓冲
+
         while (pendingToUpstream.length > 0 && upstreamReady) {
           const item = pendingToUpstream.shift();
           try { upstreamWs.send(item); } catch (_) { upstreamReady = false; }
         }
-    
+
+        const responseHeaders = new Headers();
+        const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");
+        if (protocol) {
+          responseHeaders.set("Sec-WebSocket-Protocol", protocol);
+        }
+        responseHeaders.set("Access-Control-Allow-Origin", "*");
+
         return new Response(null, {
           status: 101,
           webSocket: clientWs,
+          headers: responseHeaders,
         });
       }
+
       // --- 5.5 API 或带 Authorization 的请求反向代理透传 (避免 307 跨源丢弃 Auth 头) ---
       const hasAuth = request.headers.has("Authorization");
       if (pathname.startsWith("/api/") || hasAuth) {
         const proxyHeaders = new Headers(request.headers);
-        proxyHeaders.set("Host", `${targetHost}:${targetPort}`);
+        proxyHeaders.delete("Host");
         proxyHeaders.set("X-Forwarded-Host", hostname);
         proxyHeaders.set("X-Forwarded-Proto", "https");
         if (clientIP) {
