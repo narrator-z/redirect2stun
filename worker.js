@@ -59,22 +59,18 @@ export default {
       const upgradeHeader = request.headers.get("Upgrade");
       if (upgradeHeader && upgradeHeader.toLowerCase() === "websocket") {
         const proxyHeaders = new Headers(request.headers);
-        proxyHeaders.set("Host", `${targetHost}:${targetPort}`);
+        proxyHeaders.delete("Host");
         proxyHeaders.set("X-Forwarded-Host", hostname);
         proxyHeaders.set("X-Forwarded-Proto", "wss");
         if (clientIP) {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
-        const proxyRequest = new Request(targetUrl.toString(), {
+        const upstreamResponse = await fetch(targetUrl.toString(), {
           method: request.method,
           headers: proxyHeaders,
-          redirect: "manual",
         });
 
-        const upstreamResponse = await fetch(proxyRequest);
-
-        // 101 握手响应直接返回（Workers 不允许修改 101 的 status，保留 webSocket 与头部）
         if (upstreamResponse.webSocket) {
           const responseHeaders = new Headers(upstreamResponse.headers);
           responseHeaders.set("Access-Control-Allow-Origin", "*");
