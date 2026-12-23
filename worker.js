@@ -55,7 +55,7 @@ export default {
         "Access-Control-Allow-Origin": "*",
       };
 
-      // --- 5. WebSocket (wss://) 反向代理透传 ---
+      // --- 5. WebSocket (wss://) 双向桥接透传 ---
       const upgradeHeader = request.headers.get("Upgrade");
       if (upgradeHeader && upgradeHeader.toLowerCase() === "websocket") {
         const proxyHeaders = new Headers(request.headers);
@@ -71,19 +71,42 @@ export default {
           headers: proxyHeaders,
         });
 
-        if (upstreamResponse.webSocket) {
-          const responseHeaders = new Headers(upstreamResponse.headers);
-          responseHeaders.set("Access-Control-Allow-Origin", "*");
-          return new Response(null, {
-            status: upstreamResponse.status,
-            statusText: upstreamResponse.statusText,
-            webSocket: upstreamResponse.webSocket,
-            headers: responseHeaders,
-          });
+        const upstreamWs = upstreamResponse.webSocket;
+        if (!upstreamWs) {
+          return upstreamResponse;
         }
-        return upstreamResponse;
-      }
+        upstreamWs.accept();
 
+        const [clientWs, serverWs] = Object.values(new WebSocketPair());
+        serverWs.accept();
+
+        serverWs.addEventListener("message", (event) => {
+          try {
+            upstreamWs.send(event.data);
+          } catch (_) {}
+        });
+
+        upstreamWs.addEventListener("message", (event) => {
+          try {
+            serverWs.send(event.data);
+          } catch (_) {}
+        });
+
+        const closeBoth = (code, reason) => {
+          try { serverWs.close(code || 1000, reason || ""); } catch (_) {}
+          try { upstreamWs.close(code || 1000, reason || ""); } catch (_) {}
+        };
+
+        serverWs.addEventListener("close", (e) => closeBoth(e.code, e.reason));
+        upstreamWs.addEventListener("close", (e) => closeBoth(e.code, e.reason));
+        serverWs.addEventListener("error", () => closeBoth(1011, "client error"));
+        upstreamWs.addEventListener("error", () => closeBoth(1011, "upstream error"));
+
+        return new Response(null, {
+          status: 101,
+          webSocket: clientWs,
+        });
+      }
       // --- 5.5 API 或带 Authorization 的请求反向代理透传 (避免 307 跨源丢弃 Auth 头) ---
       const hasAuth = request.headers.has("Authorization");
       if (pathname.startsWith("/api/") || hasAuth) {
