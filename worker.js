@@ -142,8 +142,21 @@ export default {
       // --- 5.5 API 或带 Authorization 的请求反向代理透传 (避免 307 跨源丢弃 Auth 头) ---
       const hasAuth = request.headers.has("Authorization");
       if (pathname.startsWith("/api/") || hasAuth) {
+        if (request.method === "OPTIONS") {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              ...commonHeaders,
+              "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+              "Access-Control-Allow-Headers": request.headers.get("Access-Control-Request-Headers") || "*",
+              "Access-Control-Max-Age": "86400",
+            },
+          });
+        }
+
         const proxyHeaders = new Headers(request.headers);
         proxyHeaders.delete("Host");
+        proxyHeaders.delete("Content-Length");
         proxyHeaders.set("X-Forwarded-Host", hostname);
         proxyHeaders.set("X-Forwarded-Proto", "https");
         if (clientIP) {
@@ -151,20 +164,16 @@ export default {
         }
 
         const controller = new AbortController();
-        const timeoutMs = 30000;
-        const timer = setTimeout(() => controller.abort("upstream_timeout"), timeoutMs);
+        const timer = setTimeout(() => controller.abort("upstream_timeout"), 25000);
+        const hasBody = request.method !== "GET" && request.method !== "HEAD";
 
         let upstreamResponse;
         try {
-          const body =
-            request.method !== "GET" && request.method !== "HEAD"
-              ? await request.arrayBuffer()
-              : undefined;
-
           upstreamResponse = await fetch(targetUrl.toString(), {
             method: request.method,
             headers: proxyHeaders,
-            body,
+            body: hasBody ? request.body : undefined,
+            duplex: hasBody ? "half" : undefined,
             redirect: "manual",
             signal: controller.signal,
           });
