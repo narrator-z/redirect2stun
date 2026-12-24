@@ -18,7 +18,7 @@ export default {
         try {
           const { port, secret } = await request.json();
           if (secret !== env.AUTH_SECRET) return new Response("Unauthorized", { status: 401 });
-          await env.STUN_HTTPS.put("GLOBAL_V4_PORT", port.toString());
+          await env.STUN_HTTPS.put("GLOBAL_V4_PORT", String(port));
           return new Response("Port Updated");
         } catch (e) {
           return new Response("Error", { status: 400 });
@@ -28,7 +28,9 @@ export default {
       // --- 2. 获取目标端口 ---
       const clientIP = request.headers.get("cf-connecting-ip") || "";
       const isV6 = clientIP.includes(":");
-      let targetPort = isV6 ? env.DEFAULT_V6_PORT : await env.STUN_HTTPS.get("GLOBAL_V4_PORT");
+      const targetPort = isV6
+        ? env.DEFAULT_V6_PORT
+        : await env.STUN_HTTPS.get("GLOBAL_V4_PORT");
 
       if (!targetPort) {
         return new Response("V4 Port not found. Check Lucky status.", { status: 503 });
@@ -38,12 +40,10 @@ export default {
       const MAIN_DOMAIN_A = env.MAIN_DOMAIN_A.toLowerCase();
       const MAIN_DOMAIN_B = env.MAIN_DOMAIN_B.toLowerCase();
       let targetHost = MAIN_DOMAIN_B;
-
       if (hostname !== MAIN_DOMAIN_A && hostname.endsWith(`.${MAIN_DOMAIN_A}`)) {
         const subdomain = hostname.slice(0, -(MAIN_DOMAIN_A.length + 1));
         targetHost = `${subdomain}.${MAIN_DOMAIN_B}`;
       }
-
       const targetUrl = new URL(`https://${targetHost}:${targetPort}${pathname}${search}`);
 
       // --- 4. 响应头 (强制不缓存) ---
@@ -76,8 +76,8 @@ export default {
         if (!upstreamWs) {
           return upstreamResponse;
         }
-        upstreamWs.accept();
 
+        upstreamWs.accept();
         const [clientWs, serverWs] = Object.values(new WebSocketPair());
         serverWs.accept();
 
@@ -118,7 +118,11 @@ export default {
 
         while (pendingToUpstream.length > 0 && upstreamReady) {
           const item = pendingToUpstream.shift();
-          try { upstreamWs.send(item); } catch (_) { upstreamReady = false; }
+          try {
+            upstreamWs.send(item);
+          } catch (_) {
+            upstreamReady = false;
+          }
         }
 
         const responseHeaders = new Headers();
@@ -146,14 +150,50 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
-        const proxyRequest = new Request(targetUrl.toString(), {
-          method: request.method,
-          headers: proxyHeaders,
-          body: request.method !== "GET" && request.method !== "HEAD" ? request.body : undefined,
-          redirect: "manual",
-        });
+        const controller = new AbortController();
+        const timeoutMs = 8000;
+        const timer = setTimeout(() => controller.abort("upstream_timeout"), timeoutMs);
 
-        const upstreamResponse = await fetch(proxyRequest);
+        let upstreamResponse;
+        try {
+          const body =
+            request.method !== "GET" && request.method !== "HEAD"
+              ? await request.arrayBuffer()
+              : undefined;
+
+          upstreamResponse = await fetch(targetUrl.toString(), {
+            method: request.method,
+            headers: proxyHeaders,
+            body,
+            redirect: "manual",
+            signal: controller.signal,
+          });
+        } catch (err) {
+          console.error("PROXY_FAIL", {
+            hostname,
+            pathname,
+            targetUrl: targetUrl.toString(),
+            isV6,
+            err: String(err),
+          });
+          return new Response(
+            JSON.stringify({
+              error: "upstream_proxy_failed",
+              target: `${targetHost}:${targetPort}`,
+              detail: String(err),
+            }),
+            {
+              status: 504,
+              headers: {
+                ...commonHeaders,
+                "Content-Type": "application/json",
+              },
+            }
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("Access-Control-Allow-Origin", "*");
         Object.entries(commonHeaders).forEach(([k, v]) => {
@@ -176,6 +216,7 @@ export default {
         },
       });
     } catch (e) {
+      console.error("WORKER_ERROR", { message: e.message, stack: e.stack });
       return new Response(`Worker Error: ${e.message}`, { status: 500 });
     }
   },
