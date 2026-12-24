@@ -151,7 +151,7 @@ export default {
         }
 
         const controller = new AbortController();
-        const timeoutMs = 8000;
+        const timeoutMs = 30000;
         const timer = setTimeout(() => controller.abort("upstream_timeout"), timeoutMs);
 
         let upstreamResponse;
