@@ -62,15 +62,37 @@ export default {
         proxyHeaders.delete("Host");
         proxyHeaders.delete("Sec-WebSocket-Extensions");
         proxyHeaders.set("X-Forwarded-Host", hostname);
-        proxyHeaders.set("X-Forwarded-Proto", "wss");
+        proxyHeaders.set("X-Forwarded-Proto", "https");
         if (clientIP) {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
-        const upstreamResponse = await fetch(targetUrl.toString(), {
-          method: request.method,
-          headers: proxyHeaders,
-        });
+        let upstreamResponse = null;
+        let wsLastErr = null;
+        let wsAttempts = 0;
+        for (wsAttempts = 1; wsAttempts <= 4; wsAttempts++) {
+          const wsCtrl = new AbortController();
+          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 8000);
+          try {
+            upstreamResponse = await fetch(targetUrl.toString(), {
+              method: request.method,
+              headers: proxyHeaders,
+              signal: wsCtrl.signal,
+            });
+            clearTimeout(wsTimer);
+            break;
+          } catch (err) {
+            clearTimeout(wsTimer);
+            wsLastErr = err;
+            upstreamResponse = null;
+          }
+        }
+        if (!upstreamResponse) {
+          return new Response(
+            JSON.stringify({ error: "ws_proxy_failed", target: targetHost + ":" + targetPort, attempts: 4, detail: String(wsLastErr) }),
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v2" } }
+          );
+        }
 
         const upstreamWs = upstreamResponse.webSocket;
         if (!upstreamWs) {
@@ -163,48 +185,65 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort("upstream_timeout"), 25000);
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
+        const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
+        const maxAttempts = 4;
+        let upstreamResponse = null;
+        let lastErr = null;
+        let attempts = 0;
 
-        let upstreamResponse;
-        try {
-          upstreamResponse = await fetch(targetUrl.toString(), {
-            method: request.method,
-            headers: proxyHeaders,
-            body: hasBody ? request.body : undefined,
-            duplex: hasBody ? "half" : undefined,
-            redirect: "manual",
-            signal: controller.signal,
-          });
-        } catch (err) {
+        for (let a = 0; a < maxAttempts; a++) {
+          attempts++;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort("upstream_timeout"), 7000);
+          try {
+            upstreamResponse = await fetch(targetUrl.toString(), {
+              method: request.method,
+              headers: proxyHeaders,
+              body: hasBody ? bodyBuf : undefined,
+              duplex: hasBody ? "half" : undefined,
+              redirect: "manual",
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            break;
+          } catch (err) {
+            clearTimeout(timer);
+            lastErr = err;
+            upstreamResponse = null;
+          }
+        }
+
+        if (!upstreamResponse) {
           console.error("PROXY_FAIL", {
             hostname,
             pathname,
             targetUrl: targetUrl.toString(),
             isV6,
-            err: String(err),
+            attempts,
+            err: String(lastErr),
           });
           return new Response(
             JSON.stringify({
               error: "upstream_proxy_failed",
               target: `${targetHost}:${targetPort}`,
-              detail: String(err),
+              attempts,
+              detail: String(lastErr),
             }),
             {
               status: 504,
               headers: {
                 ...commonHeaders,
                 "Content-Type": "application/json",
+                "X-Worker-Rev": "stun-retry-v2",
               },
             }
           );
-        } finally {
-          clearTimeout(timer);
         }
 
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("Access-Control-Allow-Origin", "*");
+        responseHeaders.set("X-Worker-Rev", "stun-retry-v2");
         Object.entries(commonHeaders).forEach(([k, v]) => {
           if (!responseHeaders.has(k)) responseHeaders.set(k, v);
         });
