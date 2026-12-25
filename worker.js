@@ -13,6 +13,44 @@ export default {
       if (!env.AUTH_SECRET) return new Response("Missing env: AUTH_SECRET", { status: 500 });
       if (!env.STUN_HTTPS) return new Response("Missing KV binding: STUN_HTTPS", { status: 500 });
 
+      if (pathname === "/__diag_stun_probe") {
+        const out = [];
+        for (const v of ["api_plain", "mesh_no_upgrade", "ws_manual", "ws_follow_no_xfh"]) {
+          const st = [], ts = [];
+          for (let i = 0; i < 5; i++) {
+            const t0 = Date.now();
+            const c = new AbortController();
+            const tm = setTimeout(() => c.abort("to"), 5000);
+            try {
+              const h = new Headers();
+              h.set("User-Agent", "stun-diag");
+              if (v !== "api_plain") {
+                h.set("Upgrade", "websocket");
+                h.set("Connection", "Upgrade");
+                h.set("Sec-WebSocket-Key", btoa(crypto.randomUUID()).replace(/[^A-Za-z0-9+/]/g, "").slice(0, 22) + "==");
+                h.set("Sec-WebSocket-Version", "13");
+              }
+              if (v !== "mesh_no_upgrade" && v !== "api_plain") { /* ws headers set above */ }
+              if (v !== "ws_follow_no_xfh") h.set("X-Forwarded-Host", hostname);
+              if (v !== "ws_follow_no_xfh") h.set("X-Forwarded-Proto", "https");
+              const p = v === "api_plain" ? "/api/control/healthz" : "/mesh";
+              const r = await fetch("https://" + targetHost + ":" + targetPort + p, {
+                method: "GET", headers: h,
+                redirect: v === "ws_follow_no_xfh" ? "follow" : "manual",
+                signal: c.signal
+              });
+              clearTimeout(tm);
+              st.push(r.status + (r.webSocket ? "+ws" : "") + (r.headers.get("location") ? "->"+r.headers.get("location").slice(0,40) : ""));
+              ts.push(Date.now() - t0);
+            } catch (e) {
+              clearTimeout(tm);
+              st.push("ERR:" + String(e)); ts.push(Date.now() - t0);
+            }
+          }
+          out.push({ v, st, ts });
+        }
+        return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json" } });
+      }
       // --- 1. 处理 Webhook ---
       if (request.method === "POST" && pathname === "/update-port") {
         try {
