@@ -15,6 +15,7 @@ export default {
 
       if (pathname === "/__diag_stun_probe") {
         const out = [];
+        const targetHostProbe = "aav3." + env.MAIN_DOMAIN_B;
         for (const v of ["api_plain", "mesh_no_upgrade", "ws_manual", "ws_follow_no_xfh"]) {
           const st = [], ts = [];
           for (let i = 0; i < 5; i++) {
@@ -34,7 +35,7 @@ export default {
               if (v !== "ws_follow_no_xfh") h.set("X-Forwarded-Host", hostname);
               if (v !== "ws_follow_no_xfh") h.set("X-Forwarded-Proto", "https");
               const p = v === "api_plain" ? "/api/control/healthz" : "/mesh";
-              const r = await fetch("https://" + targetHost + ":" + targetPort + p, {
+              const r = await fetch("https://" + targetHostProbe + ":" + targetPort + p, {
                 method: "GET", headers: h,
                 redirect: v === "ws_follow_no_xfh" ? "follow" : "manual",
                 signal: c.signal
