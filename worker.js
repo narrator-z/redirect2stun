@@ -86,6 +86,7 @@ export default {
               method: "GET",
               headers: proxyHeaders,
               redirect: "manual",
+              cf: a === 0 ? undefined : { resolveOverride: "120.244.162.71.nip.io" },
               signal: wsCtrl.signal,
             });
             clearTimeout(wsTimer);
@@ -99,7 +100,7 @@ export default {
         if (!upstreamResponse) {
           return new Response(
             JSON.stringify({ error: "ws_proxy_failed", target: targetHost + ":" + targetPort, attempts: wsAttempts, detail: String(wsLastErr) }),
-            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v4" } }
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v4nip" } }
           );
         }
 
@@ -162,7 +163,7 @@ export default {
           responseHeaders.set("Sec-WebSocket-Protocol", protocol);
         }
         responseHeaders.set("Access-Control-Allow-Origin", "*");
-        responseHeaders.set("X-Worker-Rev", "stun-retry-v4");
+        responseHeaders.set("X-Worker-Rev", "stun-retry-v4nip");
         responseHeaders.set("X-Attempts", String(wsAttempts));
 
         return new Response(null, {
@@ -215,6 +216,7 @@ export default {
               body: hasBody ? bodyBuf : undefined,
               duplex: hasBody ? "half" : undefined,
               redirect: "manual",
+              cf: a === 0 ? undefined : { resolveOverride: "120.244.162.71.nip.io" },
               signal: controller.signal,
             });
             clearTimeout(timer);
@@ -247,7 +249,7 @@ export default {
               headers: {
                 ...commonHeaders,
                 "Content-Type": "application/json",
-                "X-Worker-Rev": "stun-retry-v4",
+                "X-Worker-Rev": "stun-retry-v4nip",
               },
             }
           );
@@ -255,7 +257,7 @@ export default {
 
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("Access-Control-Allow-Origin", "*");
-        responseHeaders.set("X-Worker-Rev", "stun-retry-v4");
+        responseHeaders.set("X-Worker-Rev", "stun-retry-v4nip");
         responseHeaders.set("X-Attempts", String(attempts));
         Object.entries(commonHeaders).forEach(([k, v]) => {
           if (!responseHeaders.has(k)) responseHeaders.set(k, v);
