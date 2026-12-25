@@ -13,46 +13,6 @@ export default {
       if (!env.AUTH_SECRET) return new Response("Missing env: AUTH_SECRET", { status: 500 });
       if (!env.STUN_HTTPS) return new Response("Missing KV binding: STUN_HTTPS", { status: 500 });
 
-      if (pathname === "/__diag_stun_probe") {
-        const out = [];
-        const targetPortProbe = await env.STUN_HTTPS.get("GLOBAL_V4_PORT");
-        const targetHostProbe = "aav3." + env.MAIN_DOMAIN_B;
-        for (const v of ["api_plain", "mesh_no_upgrade", "ws_manual", "ws_follow_no_xfh"]) {
-          const st = [], ts = [];
-          for (let i = 0; i < 5; i++) {
-            const t0 = Date.now();
-            const c = new AbortController();
-            const tm = setTimeout(() => c.abort("to"), 5000);
-            try {
-              const h = new Headers();
-              h.set("User-Agent", "stun-diag");
-              if (v !== "api_plain") {
-                h.set("Upgrade", "websocket");
-                h.set("Connection", "Upgrade");
-                h.set("Sec-WebSocket-Key", btoa(crypto.randomUUID()).replace(/[^A-Za-z0-9+/]/g, "").slice(0, 22) + "==");
-                h.set("Sec-WebSocket-Version", "13");
-              }
-              if (v !== "mesh_no_upgrade" && v !== "api_plain") { /* ws headers set above */ }
-              if (v !== "ws_follow_no_xfh") h.set("X-Forwarded-Host", hostname);
-              if (v !== "ws_follow_no_xfh") h.set("X-Forwarded-Proto", "https");
-              const p = v === "api_plain" ? "/api/control/healthz" : "/mesh";
-              const r = await fetch("https://" + targetHostProbe + ":" + targetPortProbe + p, {
-                method: "GET", headers: h,
-                redirect: v === "ws_follow_no_xfh" ? "follow" : "manual",
-                signal: c.signal
-              });
-              clearTimeout(tm);
-              st.push(r.status + (r.webSocket ? "+ws" : "") + (r.headers.get("location") ? "->"+r.headers.get("location").slice(0,40) : ""));
-              ts.push(Date.now() - t0);
-            } catch (e) {
-              clearTimeout(tm);
-              st.push("ERR:" + String(e)); ts.push(Date.now() - t0);
-            }
-          }
-          out.push({ v, st, ts });
-        }
-        return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json" } });
-      }
       // --- 1. 处理 Webhook ---
       if (request.method === "POST" && pathname === "/update-port") {
         try {
@@ -98,9 +58,13 @@ export default {
       // --- 5. WebSocket (wss://) 双向桥接透传 ---
       const upgradeHeader = request.headers.get("Upgrade");
       if (upgradeHeader && upgradeHeader.toLowerCase() === "websocket") {
-        const proxyHeaders = new Headers(request.headers);
-        proxyHeaders.delete("Host");
-        proxyHeaders.delete("Sec-WebSocket-Extensions");
+        const proxyHeaders = new Headers();
+        proxyHeaders.set("Upgrade", "websocket");
+        proxyHeaders.set("Connection", "Upgrade");
+        proxyHeaders.set("Sec-WebSocket-Version", request.headers.get("Sec-WebSocket-Version") || "13");
+        proxyHeaders.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0");
+        const subProto = request.headers.get("Sec-WebSocket-Protocol");
+        if (subProto) proxyHeaders.set("Sec-WebSocket-Protocol", subProto);
         proxyHeaders.set("X-Forwarded-Host", hostname);
         proxyHeaders.set("X-Forwarded-Proto", "https");
         if (clientIP) {
@@ -110,17 +74,18 @@ export default {
         let upstreamResponse = null;
         let wsLastErr = null;
         let wsAttempts = 0;
-        const wsMaxAttempts = 6;
+        const wsMaxAttempts = 5;
         for (let a = 0; a < wsMaxAttempts; a++) {
           wsAttempts++;
+          const keyBytes = crypto.getRandomValues(new Uint8Array(16));
+          proxyHeaders.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
           const wsCtrl = new AbortController();
           const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 5000);
           try {
-            const overrideHost = a === 0 ? targetHost : ("cb" + Date.now().toString(36) + a + Math.floor(Math.random() * 1e6).toString(36) + "." + MAIN_DOMAIN_B);
             upstreamResponse = await fetch(targetUrl.toString(), {
-              method: request.method,
+              method: "GET",
               headers: proxyHeaders,
-              cf: { resolveOverride: overrideHost },
+              redirect: "manual",
               signal: wsCtrl.signal,
             });
             clearTimeout(wsTimer);
@@ -134,7 +99,7 @@ export default {
         if (!upstreamResponse) {
           return new Response(
             JSON.stringify({ error: "ws_proxy_failed", target: targetHost + ":" + targetPort, attempts: wsAttempts, detail: String(wsLastErr) }),
-            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v3" } }
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v4" } }
           );
         }
 
@@ -197,6 +162,8 @@ export default {
           responseHeaders.set("Sec-WebSocket-Protocol", protocol);
         }
         responseHeaders.set("Access-Control-Allow-Origin", "*");
+        responseHeaders.set("X-Worker-Rev", "stun-retry-v4");
+        responseHeaders.set("X-Attempts", String(wsAttempts));
 
         return new Response(null, {
           status: 101,
@@ -232,7 +199,7 @@ export default {
         proxyHeaders.set("Connection", "close");
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
         const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
-        const maxAttempts = 6;
+        const maxAttempts = 5;
         let upstreamResponse = null;
         let lastErr = null;
         let attempts = 0;
@@ -242,14 +209,12 @@ export default {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort("upstream_timeout"), 6000);
           try {
-            const overrideHost = a === 0 ? targetHost : ("cb" + Date.now().toString(36) + a + Math.floor(Math.random() * 1e6).toString(36) + "." + MAIN_DOMAIN_B);
             upstreamResponse = await fetch(targetUrl.toString(), {
               method: request.method,
               headers: proxyHeaders,
               body: hasBody ? bodyBuf : undefined,
               duplex: hasBody ? "half" : undefined,
               redirect: "manual",
-              cf: { resolveOverride: overrideHost },
               signal: controller.signal,
             });
             clearTimeout(timer);
@@ -282,7 +247,7 @@ export default {
               headers: {
                 ...commonHeaders,
                 "Content-Type": "application/json",
-                "X-Worker-Rev": "stun-retry-v3",
+                "X-Worker-Rev": "stun-retry-v4",
               },
             }
           );
@@ -290,7 +255,7 @@ export default {
 
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("Access-Control-Allow-Origin", "*");
-        responseHeaders.set("X-Worker-Rev", "stun-retry-v3");
+        responseHeaders.set("X-Worker-Rev", "stun-retry-v4");
         responseHeaders.set("X-Attempts", String(attempts));
         Object.entries(commonHeaders).forEach(([k, v]) => {
           if (!responseHeaders.has(k)) responseHeaders.set(k, v);
