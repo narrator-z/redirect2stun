@@ -70,13 +70,17 @@ export default {
         let upstreamResponse = null;
         let wsLastErr = null;
         let wsAttempts = 0;
-        for (wsAttempts = 1; wsAttempts <= 4; wsAttempts++) {
+        const wsMaxAttempts = 6;
+        for (let a = 0; a < wsMaxAttempts; a++) {
+          wsAttempts++;
           const wsCtrl = new AbortController();
-          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 8000);
+          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 5000);
           try {
+            const overrideHost = a === 0 ? targetHost : ("cb" + Date.now().toString(36) + a + Math.floor(Math.random() * 1e6).toString(36) + "." + MAIN_DOMAIN_B);
             upstreamResponse = await fetch(targetUrl.toString(), {
               method: request.method,
               headers: proxyHeaders,
+              cf: { resolveOverride: overrideHost },
               signal: wsCtrl.signal,
             });
             clearTimeout(wsTimer);
@@ -89,8 +93,8 @@ export default {
         }
         if (!upstreamResponse) {
           return new Response(
-            JSON.stringify({ error: "ws_proxy_failed", target: targetHost + ":" + targetPort, attempts: 4, detail: String(wsLastErr) }),
-            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v2" } }
+            JSON.stringify({ error: "ws_proxy_failed", target: targetHost + ":" + targetPort, attempts: wsAttempts, detail: String(wsLastErr) }),
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v3" } }
           );
         }
 
@@ -185,9 +189,10 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
+        proxyHeaders.set("Connection", "close");
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
         const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
-        const maxAttempts = 4;
+        const maxAttempts = 6;
         let upstreamResponse = null;
         let lastErr = null;
         let attempts = 0;
@@ -195,14 +200,16 @@ export default {
         for (let a = 0; a < maxAttempts; a++) {
           attempts++;
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort("upstream_timeout"), 7000);
+          const timer = setTimeout(() => controller.abort("upstream_timeout"), 6000);
           try {
+            const overrideHost = a === 0 ? targetHost : ("cb" + Date.now().toString(36) + a + Math.floor(Math.random() * 1e6).toString(36) + "." + MAIN_DOMAIN_B);
             upstreamResponse = await fetch(targetUrl.toString(), {
               method: request.method,
               headers: proxyHeaders,
               body: hasBody ? bodyBuf : undefined,
               duplex: hasBody ? "half" : undefined,
               redirect: "manual",
+              cf: { resolveOverride: overrideHost },
               signal: controller.signal,
             });
             clearTimeout(timer);
@@ -235,7 +242,7 @@ export default {
               headers: {
                 ...commonHeaders,
                 "Content-Type": "application/json",
-                "X-Worker-Rev": "stun-retry-v2",
+                "X-Worker-Rev": "stun-retry-v3",
               },
             }
           );
@@ -243,7 +250,8 @@ export default {
 
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("Access-Control-Allow-Origin", "*");
-        responseHeaders.set("X-Worker-Rev", "stun-retry-v2");
+        responseHeaders.set("X-Worker-Rev", "stun-retry-v3");
+        responseHeaders.set("X-Attempts", String(attempts));
         Object.entries(commonHeaders).forEach(([k, v]) => {
           if (!responseHeaders.has(k)) responseHeaders.set(k, v);
         });
