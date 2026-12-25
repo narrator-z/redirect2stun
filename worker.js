@@ -73,20 +73,16 @@ export default {
 
         let upstreamResponse = null;
         let wsLastErr = null;
-        let wsAttempts = 0;
-        const wsMaxAttempts = 5;
-        for (let a = 0; a < wsMaxAttempts; a++) {
-          wsAttempts++;
+        for (let a = 0; a < 4; a++) {
           const keyBytes = crypto.getRandomValues(new Uint8Array(16));
           proxyHeaders.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
           const wsCtrl = new AbortController();
-          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 5000);
+          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 6000);
           try {
             upstreamResponse = await fetch(targetUrl.toString(), {
               method: "GET",
               headers: proxyHeaders,
               redirect: "manual",
-              cf: a === 0 ? undefined : { resolveOverride: "120.244.162.71.nip.io" },
               signal: wsCtrl.signal,
             });
             clearTimeout(wsTimer);
@@ -99,8 +95,8 @@ export default {
         }
         if (!upstreamResponse) {
           return new Response(
-            JSON.stringify({ error: "ws_proxy_failed", target: targetHost + ":" + targetPort, attempts: wsAttempts, detail: String(wsLastErr) }),
-            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "stun-retry-v4nip" } }
+            JSON.stringify({ error: "ws_proxy_failed", detail: String(wsLastErr) }),
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } }
           );
         }
 
@@ -163,8 +159,6 @@ export default {
           responseHeaders.set("Sec-WebSocket-Protocol", protocol);
         }
         responseHeaders.set("Access-Control-Allow-Origin", "*");
-        responseHeaders.set("X-Worker-Rev", "stun-retry-v4nip");
-        responseHeaders.set("X-Attempts", String(wsAttempts));
 
         return new Response(null, {
           status: 101,
@@ -200,13 +194,10 @@ export default {
         proxyHeaders.set("Connection", "close");
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
         const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
-        const maxAttempts = 5;
         let upstreamResponse = null;
         let lastErr = null;
-        let attempts = 0;
 
-        for (let a = 0; a < maxAttempts; a++) {
-          attempts++;
+        for (let a = 0; a < 4; a++) {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort("upstream_timeout"), 6000);
           try {
@@ -216,7 +207,6 @@ export default {
               body: hasBody ? bodyBuf : undefined,
               duplex: hasBody ? "half" : undefined,
               redirect: "manual",
-              cf: a === 0 ? undefined : { resolveOverride: "120.244.162.71.nip.io" },
               signal: controller.signal,
             });
             clearTimeout(timer);
@@ -234,14 +224,12 @@ export default {
             pathname,
             targetUrl: targetUrl.toString(),
             isV6,
-            attempts,
             err: String(lastErr),
           });
           return new Response(
             JSON.stringify({
               error: "upstream_proxy_failed",
               target: `${targetHost}:${targetPort}`,
-              attempts,
               detail: String(lastErr),
             }),
             {
@@ -249,7 +237,6 @@ export default {
               headers: {
                 ...commonHeaders,
                 "Content-Type": "application/json",
-                "X-Worker-Rev": "stun-retry-v4nip",
               },
             }
           );
@@ -257,8 +244,6 @@ export default {
 
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("Access-Control-Allow-Origin", "*");
-        responseHeaders.set("X-Worker-Rev", "stun-retry-v4nip");
-        responseHeaders.set("X-Attempts", String(attempts));
         Object.entries(commonHeaders).forEach(([k, v]) => {
           if (!responseHeaders.has(k)) responseHeaders.set(k, v);
         });
