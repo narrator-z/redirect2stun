@@ -25,39 +25,59 @@ export default {
         }
       }
 
-      // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (防止 KV 端口过期) ---
+      // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (并发探测兼容双栈解析) ---
       if (request.method === "POST" && pathname === "/sync-stun-port") {
+        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-v2" };
         try {
           const body = await request.json();
           const p = Number(body && body.port);
           if (!Number.isInteger(p) || p < 1024 || p > 65535) {
-            return new Response("bad port", { status: 400 });
+            return new Response("bad port", { status: 400, headers: revHdr });
           }
           const mb = String(env.MAIN_DOMAIN_B || "").toLowerCase();
-          let healthy = false;
-          for (let i = 0; i < 3 && !healthy; i++) {
-            const ctrl = new AbortController();
-            const tm = setTimeout(() => ctrl.abort(), 2500);
-            try {
-              const r = await fetch("https://aav3." + mb + ":" + p + "/api/control/healthz?_s=" + Date.now() + i, {
+          const controllers = new Set();
+          const healthy = await new Promise((resolve) => {
+            let found = false, finished = 0;
+            const total = 8;
+            const done = (ok) => {
+              if (found) return;
+              if (ok) {
+                found = true;
+                for (const c of controllers) { try { c.abort(); } catch (_) {} }
+                controllers.clear();
+                resolve(true);
+              } else {
+                finished++;
+                if (finished >= total) resolve(false);
+              }
+            };
+            for (let i = 0; i < total; i++) {
+              const ctrl = new AbortController();
+              controllers.add(ctrl);
+              const tm = setTimeout(() => ctrl.abort(), 3500);
+              fetch("https://aav3." + mb + ":" + p + "/api/control/healthz?_s=" + Date.now() + "_" + i, {
                 headers: { "User-Agent": "stun-port-sync" },
                 redirect: "manual",
                 signal: ctrl.signal,
-              });
-              clearTimeout(tm);
-              if (r.status === 200) {
+              }).then(async (r) => {
+                clearTimeout(tm);
+                controllers.delete(ctrl);
+                if (r.status !== 200) return done(false);
                 const txt = await r.text();
-                if (txt.includes("aa-control-plane")) healthy = true;
-              }
-            } catch (_) {
-              clearTimeout(tm);
+                done(txt.includes("aa-control-plane"));
+              }).catch(() => {
+                clearTimeout(tm);
+                controllers.delete(ctrl);
+                done(false);
+              });
             }
-          }
-          if (!healthy) return new Response("candidate port not verified", { status: 409 });
+            setTimeout(() => { if (!found) resolve(false); }, 6500);
+          });
+          if (!healthy) return new Response("candidate port not verified", { status: 409, headers: revHdr });
           await env.STUN_HTTPS.put("GLOBAL_V4_PORT", String(p));
-          return new Response("Synced", { status: 200 });
+          return new Response("Synced", { status: 200, headers: revHdr });
         } catch (_) {
-          return new Response("Error", { status: 400 });
+          return new Response("Error", { status: 400, headers: revHdr });
         }
       }
 
