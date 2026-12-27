@@ -133,13 +133,13 @@ export default {
         }
 
         let upstreamResponse = null;
-        let wsLastErr = null;
-        for (let a = 0; a < 3; a++) {
+        const wsHop = Math.max(0, parseInt(request.headers.get("x-stun-ws-hop") || "0", 10) || 0);
+        {
           const headers = new Headers(proxyHeaders);
           const keyBytes = crypto.getRandomValues(new Uint8Array(16));
           headers.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
           const wsCtrl = new AbortController();
-          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 2400);
+          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 2200);
           try {
             const resp = await fetch(targetUrl.toString(), {
               method: "GET",
@@ -148,19 +148,43 @@ export default {
               signal: wsCtrl.signal,
             });
             clearTimeout(wsTimer);
-            if (resp && resp.webSocket) {
-              upstreamResponse = resp;
-              break;
-            }
-          } catch (err) {
+            if (resp && resp.webSocket) upstreamResponse = resp;
+          } catch (_) {
             clearTimeout(wsTimer);
-            wsLastErr = err;
+          }
+        }
+        // If this Worker invocation's origin path is bad (e.g. resolved IPv6 on an IPv4-only STUN port),
+        // delegate to a fresh Worker invocation via loopback hop (bounded depth, hard 2.4s per hop budget).
+        if (!upstreamResponse && wsHop < 3) {
+          const hopHeaders = new Headers();
+          hopHeaders.set("Upgrade", "websocket");
+          hopHeaders.set("Connection", "Upgrade");
+          hopHeaders.set("Sec-WebSocket-Version", "13");
+          const auth = request.headers.get("Authorization");
+          if (auth) hopHeaders.set("Authorization", auth);
+          hopHeaders.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0");
+          hopHeaders.set("x-stun-ws-hop", String(wsHop + 1));
+          const keyBytes = crypto.getRandomValues(new Uint8Array(16));
+          hopHeaders.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
+          const hc = new AbortController();
+          const ht = setTimeout(() => hc.abort("hop_timeout"), 2400);
+          try {
+            const r = await fetch("https://" + hostname + pathname + search, {
+              method: "GET",
+              headers: hopHeaders,
+              redirect: "manual",
+              signal: hc.signal,
+            });
+            clearTimeout(ht);
+            if (r && r.webSocket) upstreamResponse = r;
+          } catch (_) {
+            clearTimeout(ht);
           }
         }
         if (!upstreamResponse) {
           return new Response(
-            JSON.stringify({ error: "ws_proxy_failed", detail: wsLastErr ? String(wsLastErr) : "no upstream websocket" }),
-            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } }
+            JSON.stringify({ error: "ws_proxy_failed", hop: wsHop }),
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "ws-hop-v1" } }
           );
         }
 
@@ -223,6 +247,7 @@ export default {
           responseHeaders.set("Sec-WebSocket-Protocol", protocol);
         }
         responseHeaders.set("Access-Control-Allow-Origin", "*");
+        responseHeaders.set("X-Worker-Rev", "ws-hop-v1");
 
         return new Response(null, {
           status: 101,
