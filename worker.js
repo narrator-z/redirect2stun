@@ -27,7 +27,7 @@ export default {
 
       // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (并发探测兼容双栈解析) ---
       if (request.method === "POST" && pathname === "/sync-stun-port") {
-        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-v2" };
+        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-v3" };
         try {
           const body = await request.json();
           const p = Number(body && body.port);
@@ -36,6 +36,7 @@ export default {
           }
           const mb = String(env.MAIN_DOMAIN_B || "").toLowerCase();
           const controllers = new Set();
+          const details = [];
           const healthy = await new Promise((resolve) => {
             let found = false, finished = 0;
             const total = 8;
@@ -62,18 +63,20 @@ export default {
               }).then(async (r) => {
                 clearTimeout(tm);
                 controllers.delete(ctrl);
-                if (r.status !== 200) return done(false);
+                if (r.status !== 200) { if (details.length < 8) details.push("HTTP " + r.status); return done(false); }
                 const txt = await r.text();
+                if (details.length < 8) details.push("200 " + txt.slice(0, 50));
                 done(txt.includes("aa-control-plane"));
-              }).catch(() => {
+              }).catch((e) => {
                 clearTimeout(tm);
                 controllers.delete(ctrl);
+                if (details.length < 8) details.push("ERR " + String(e));
                 done(false);
               });
             }
             setTimeout(() => { if (!found) resolve(false); }, 6500);
           });
-          if (!healthy) return new Response("candidate port not verified", { status: 409, headers: revHdr });
+          if (!healthy) return new Response(JSON.stringify({ error: "candidate port not verified", details }), { status: 409, headers: { ...revHdr, "Content-Type": "application/json" } });
           await env.STUN_HTTPS.put("GLOBAL_V4_PORT", String(p));
           return new Response("Synced", { status: 200, headers: revHdr });
         } catch (_) {
