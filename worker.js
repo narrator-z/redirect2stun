@@ -74,30 +74,74 @@ export default {
         }
 
         let upstreamResponse = null;
-        let wsLastErr = null;
-        for (let a = 0; a < 4; a++) {
-          const keyBytes = crypto.getRandomValues(new Uint8Array(16));
-          proxyHeaders.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
-          const wsCtrl = new AbortController();
-          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 6000);
-          try {
-            upstreamResponse = await fetch(targetUrl.toString(), {
+        const controllers = new Set();
+        const baseHeaders = new Headers(proxyHeaders);
+        await new Promise((resolve) => {
+          let settled = false;
+          let finished = 0;
+          const maxAttempts = 4;
+          const staggerMs = 900;
+          const attemptTimeoutMs = 3000;
+
+          const launch = () => {
+            const headers = new Headers(baseHeaders);
+            const keyBytes = crypto.getRandomValues(new Uint8Array(16));
+            headers.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
+            const ctrl = new AbortController();
+            controllers.add(ctrl);
+            let myTimer = null;
+            fetch(targetUrl.toString(), {
               method: "GET",
-              headers: proxyHeaders,
+              headers,
               redirect: "manual",
-              signal: wsCtrl.signal,
+              signal: ctrl.signal,
+            }).then((resp) => {
+              clearTimeout(myTimer);
+              controllers.delete(ctrl);
+              if (settled) {
+                if (resp && resp.webSocket) {
+                  try { resp.webSocket.close(); } catch (_) {}
+                }
+                return;
+              }
+              if (resp && resp.webSocket) {
+                settled = true;
+                upstreamResponse = resp;
+                for (const other of controllers) {
+                  try { other.abort("hedge_lost"); } catch (_) {}
+                }
+                controllers.clear();
+                resolve();
+              } else {
+                finished++;
+                if (!settled && finished >= maxAttempts) resolve();
+              }
+            }).catch(() => {
+              clearTimeout(myTimer);
+              controllers.delete(ctrl);
+              finished++;
+              if (!settled && finished >= maxAttempts) resolve();
             });
-            clearTimeout(wsTimer);
-            break;
-          } catch (err) {
-            clearTimeout(wsTimer);
-            wsLastErr = err;
-            upstreamResponse = null;
+            myTimer = setTimeout(() => ctrl.abort("upstream_timeout"), attemptTimeoutMs);
+          };
+
+          for (let i = 0; i < maxAttempts; i++) {
+            setTimeout(launch, i * staggerMs);
           }
-        }
+          setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              for (const other of controllers) {
+                try { other.abort("overall_timeout"); } catch (_) {}
+              }
+              controllers.clear();
+              resolve();
+            }
+          }, 7000);
+        });
         if (!upstreamResponse) {
           return new Response(
-            JSON.stringify({ error: "ws_proxy_failed", detail: String(wsLastErr) }),
+            JSON.stringify({ error: "ws_proxy_failed", detail: "hedged origin attempts failed" }),
             { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } }
           );
         }
