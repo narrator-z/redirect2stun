@@ -63,6 +63,8 @@ export default {
         proxyHeaders.set("Connection", "Upgrade");
         proxyHeaders.set("Sec-WebSocket-Version", request.headers.get("Sec-WebSocket-Version") || "13");
         proxyHeaders.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0");
+        const authHeader = request.headers.get("Authorization");
+        if (authHeader) proxyHeaders.set("Authorization", authHeader);
         const subProto = request.headers.get("Sec-WebSocket-Protocol");
         if (subProto) proxyHeaders.set("Sec-WebSocket-Protocol", subProto);
         proxyHeaders.set("X-Forwarded-Host", hostname);
