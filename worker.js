@@ -43,7 +43,7 @@ export default {
           out.ip = ip;
           const port = Number(await env.STUN_HTTPS.get("GLOBAL_V4_PORT"));
           out.port = port;
-          const raw = connect({ hostname: ip, port }, { secureTransport: "off", allowHalfOpen: false });
+          const raw = connect({ hostname: ip, port }, { secureTransport: "starttls", allowHalfOpen: false });
           const tls = raw.startTls({ expectedServerHostname: "aav3." + mb });
           const t0 = Date.now();
           await tls.opened;
@@ -59,7 +59,7 @@ export default {
         } catch (e) {
           out.err = String(e && e.stack ? e.stack : e).slice(0, 400);
         }
-        return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "X-Rev": "socktest-v1" } });
+        return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "X-Rev": "socktest-v2" } });
       }
       // --- 1. 处理 Webhook ---
       if (request.method === "POST" && pathname === "/update-port") {
