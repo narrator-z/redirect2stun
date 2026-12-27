@@ -1,3 +1,22 @@
+let __cachedV4Ip = null;
+let __cachedV4IpAt = 0;
+async function getStunV4Ip(mb) {
+  const now = Date.now();
+  if (__cachedV4Ip && now - __cachedV4IpAt < 60000) return __cachedV4Ip;
+  try {
+    const r = await fetch("https://cloudflare-dns.com/dns-query?name=" + encodeURIComponent("aav3." + mb) + "&type=A", {
+      headers: { accept: "application/dns-json" }
+    });
+    const j = await r.json();
+    const ans = (j.Answer || []).find((a) => a.type === 1 && /^\d+\.\d+\.\d+\.\d+$/.test(a.data));
+    if (ans) {
+      __cachedV4Ip = ans.data;
+      __cachedV4IpAt = now;
+    }
+  } catch (_) {}
+  return __cachedV4Ip;
+}
+
 export default {
   async fetch(request, env) {
     try {
@@ -27,7 +46,7 @@ export default {
 
       // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (并发探测兼容双栈解析) ---
       if (request.method === "POST" && pathname === "/sync-stun-port") {
-        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-v3" };
+        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-v4" };
         try {
           const body = await request.json();
           const p = Number(body && body.port);
@@ -35,6 +54,8 @@ export default {
             return new Response("bad port", { status: 400, headers: revHdr });
           }
           const mb = String(env.MAIN_DOMAIN_B || "").toLowerCase();
+          const v4ip = await getStunV4Ip(mb);
+          const cfOpt = v4ip ? { resolveOverride: v4ip } : undefined;
           const controllers = new Set();
           const details = [];
           const healthy = await new Promise((resolve) => {
@@ -59,6 +80,7 @@ export default {
               fetch("https://aav3." + mb + ":" + p + "/api/control/healthz?_s=" + Date.now() + "_" + i, {
                 headers: { "User-Agent": "stun-port-sync" },
                 redirect: "manual",
+                ...(cfOpt ? { cf: cfOpt } : {}),
                 signal: ctrl.signal,
               }).then(async (r) => {
                 clearTimeout(tm);
@@ -132,6 +154,7 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
+        const wsV4Ip = isV6 ? null : await getStunV4Ip(MAIN_DOMAIN_B);
         let upstreamResponse = null;
         let wsLastErr = null;
         for (let a = 0; a < 3; a++) {
@@ -145,6 +168,7 @@ export default {
               method: "GET",
               headers,
               redirect: "manual",
+              cf: wsV4Ip ? { resolveOverride: wsV4Ip } : undefined,
               signal: wsCtrl.signal,
             });
             clearTimeout(wsTimer);
@@ -256,6 +280,7 @@ export default {
         }
 
         proxyHeaders.set("Connection", "close");
+        const apiV4Ip = isV6 ? null : await getStunV4Ip(MAIN_DOMAIN_B);
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
         const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
         let upstreamResponse = null;
@@ -271,6 +296,7 @@ export default {
               body: hasBody ? bodyBuf : undefined,
               duplex: hasBody ? "half" : undefined,
               redirect: "manual",
+              cf: apiV4Ip ? { resolveOverride: apiV4Ip } : undefined,
               signal: controller.signal,
             });
             clearTimeout(timer);
