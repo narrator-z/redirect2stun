@@ -32,6 +32,35 @@ export default {
       if (!env.AUTH_SECRET) return new Response("Missing env: AUTH_SECRET", { status: 500 });
       if (!env.STUN_HTTPS) return new Response("Missing KV binding: STUN_HTTPS", { status: 500 });
 
+      if (pathname === "/__sock_test") {
+        const out = {};
+        try {
+          const { connect } = await import("cloudflare:sockets");
+          const mb = String(env.MAIN_DOMAIN_B).toLowerCase();
+          const dnsR = await fetch("https://cloudflare-dns.com/dns-query?name=aav3." + mb + "&type=A", { headers: { accept: "application/dns-json" } });
+          const dnsJ = await dnsR.json();
+          const ip = (dnsJ.Answer || []).find(a => a.type === 1).data;
+          out.ip = ip;
+          const port = Number(await env.STUN_HTTPS.get("GLOBAL_V4_PORT"));
+          out.port = port;
+          const raw = connect({ hostname: ip, port }, { secureTransport: "off", allowHalfOpen: false });
+          const tls = raw.startTls({ expectedServerHostname: "aav3." + mb });
+          const t0 = Date.now();
+          await tls.opened;
+          out.openMs = Date.now() - t0;
+          const writer = tls.writable.getWriter();
+          const enc = new TextEncoder();
+          await writer.write(enc.encode("GET /api/control/healthz HTTP/1.1\r\nHost: aav3." + mb + "\r\nConnection: close\r\n\r\n"));
+          writer.releaseLock();
+          const reader = tls.readable.getReader();
+          const { value } = await reader.read();
+          out.resp = new TextDecoder().decode(value || new Uint8Array()).slice(0, 200);
+          try { await tls.close(); } catch (_) {}
+        } catch (e) {
+          out.err = String(e && e.stack ? e.stack : e).slice(0, 400);
+        }
+        return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "X-Rev": "socktest-v1" } });
+      }
       // --- 1. 处理 Webhook ---
       if (request.method === "POST" && pathname === "/update-port") {
         try {
