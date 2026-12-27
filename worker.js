@@ -27,7 +27,7 @@ export default {
 
       // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (并发探测兼容双栈解析) ---
       if (request.method === "POST" && pathname === "/sync-stun-port") {
-        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-clean" };
+        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-fb-vps" };
         try {
           const body = await request.json();
           const p = Number(body && body.port);
@@ -132,7 +132,7 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
-        const fallbackTargetUrl = "https://" + targetHost + ":" + env.DEFAULT_V6_PORT + pathname + search;
+        const fallbackTargetUrl = (env.FALLBACK_ORIGIN || "https://narratorz.duckdns.org:8443") + pathname + search;
         const tryFetchWs = async (uStr, timeoutMs) => {
           const headers = new Headers(proxyHeaders);
           const keyBytes = crypto.getRandomValues(new Uint8Array(16));
@@ -155,7 +155,7 @@ export default {
         };
 
         // STUN 优先，失败回退到同一路由器 Traefik 的直连 HTTPS 端口，避免 Cloudflare 子请求出口到 STUN 映射偶发不通导致握手超时
-        let upstreamResponse = await tryFetchWs(targetUrl.toString(), 2500);
+        let upstreamResponse = await tryFetchWs(targetUrl.toString(), 2000);
         if (!upstreamResponse) {
           upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500);
         }
@@ -262,16 +262,16 @@ export default {
         }
 
         proxyHeaders.set("Connection", "close");
-        const apiFallbackUrl = "https://" + targetHost + ":" + env.DEFAULT_V6_PORT + pathname + search;
+        const apiFallbackUrl = (env.FALLBACK_ORIGIN || "https://narratorz.duckdns.org:8443") + pathname + search;
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
         const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
         let upstreamResponse = null;
         let lastErr = null;
 
         const apiCandidates = [
-          { url: targetUrl.toString(), ms: 3500 },
-          { url: apiFallbackUrl, ms: 3000 },
-          { url: apiFallbackUrl, ms: 3000 },
+          { url: targetUrl.toString(), ms: 2500 },
+          { url: apiFallbackUrl, ms: 2500 },
+          { url: apiFallbackUrl, ms: 2500 },
         ];
         for (const cand of apiCandidates) {
           const controller = new AbortController();
