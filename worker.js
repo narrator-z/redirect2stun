@@ -25,6 +25,42 @@ export default {
         }
       }
 
+      // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (防止 KV 端口过期) ---
+      if (request.method === "POST" && pathname === "/sync-stun-port") {
+        try {
+          const body = await request.json();
+          const p = Number(body && body.port);
+          if (!Number.isInteger(p) || p < 1024 || p > 65535) {
+            return new Response("bad port", { status: 400 });
+          }
+          const mb = String(env.MAIN_DOMAIN_B || "").toLowerCase();
+          let healthy = false;
+          for (let i = 0; i < 3 && !healthy; i++) {
+            const ctrl = new AbortController();
+            const tm = setTimeout(() => ctrl.abort(), 2500);
+            try {
+              const r = await fetch("https://aav3." + mb + ":" + p + "/api/control/healthz?_s=" + Date.now() + i, {
+                headers: { "User-Agent": "stun-port-sync" },
+                redirect: "manual",
+                signal: ctrl.signal,
+              });
+              clearTimeout(tm);
+              if (r.status === 200) {
+                const txt = await r.text();
+                if (txt.includes("aa-control-plane")) healthy = true;
+              }
+            } catch (_) {
+              clearTimeout(tm);
+            }
+          }
+          if (!healthy) return new Response("candidate port not verified", { status: 409 });
+          await env.STUN_HTTPS.put("GLOBAL_V4_PORT", String(p));
+          return new Response("Synced", { status: 200 });
+        } catch (_) {
+          return new Response("Error", { status: 400 });
+        }
+      }
+
       // --- 2. 获取目标端口 ---
       const clientIP = request.headers.get("cf-connecting-ip") || "";
       const isV6 = clientIP.includes(":");
