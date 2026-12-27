@@ -132,59 +132,40 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
-        let upstreamResponse = null;
-        const wsHop = Math.max(0, parseInt(request.headers.get("x-stun-ws-hop") || "0", 10) || 0);
-        {
+        const fallbackTargetUrl = "https://" + targetHost + ":" + env.DEFAULT_V6_PORT + pathname + search;
+        const tryFetchWs = async (uStr, timeoutMs) => {
           const headers = new Headers(proxyHeaders);
           const keyBytes = crypto.getRandomValues(new Uint8Array(16));
           headers.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
-          const wsCtrl = new AbortController();
-          const wsTimer = setTimeout(() => wsCtrl.abort("upstream_timeout"), 2200);
+          const ctrl = new AbortController();
+          const tm = setTimeout(() => ctrl.abort("upstream_timeout"), timeoutMs);
           try {
-            const resp = await fetch(targetUrl.toString(), {
+            const resp = await fetch(uStr, {
               method: "GET",
               headers,
               redirect: "manual",
-              signal: wsCtrl.signal,
+              signal: ctrl.signal,
             });
-            clearTimeout(wsTimer);
-            if (resp && resp.webSocket) upstreamResponse = resp;
+            clearTimeout(tm);
+            return resp && resp.webSocket ? resp : null;
           } catch (_) {
-            clearTimeout(wsTimer);
+            clearTimeout(tm);
+            return null;
           }
+        };
+
+        // STUN 优先，失败回退到同一路由器 Traefik 的直连 HTTPS 端口，避免 Cloudflare 子请求出口到 STUN 映射偶发不通导致握手超时
+        let upstreamResponse = await tryFetchWs(targetUrl.toString(), 2500);
+        if (!upstreamResponse) {
+          upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500);
         }
-        // If this Worker invocation's origin path is bad (e.g. resolved IPv6 on an IPv4-only STUN port),
-        // delegate to a fresh Worker invocation via loopback hop (bounded depth, hard 2.4s per hop budget).
-        if (!upstreamResponse && wsHop < 3) {
-          const hopHeaders = new Headers();
-          hopHeaders.set("Upgrade", "websocket");
-          hopHeaders.set("Connection", "Upgrade");
-          hopHeaders.set("Sec-WebSocket-Version", "13");
-          const auth = request.headers.get("Authorization");
-          if (auth) hopHeaders.set("Authorization", auth);
-          hopHeaders.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0");
-          hopHeaders.set("x-stun-ws-hop", String(wsHop + 1));
-          const keyBytes = crypto.getRandomValues(new Uint8Array(16));
-          hopHeaders.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
-          const hc = new AbortController();
-          const ht = setTimeout(() => hc.abort("hop_timeout"), 2400);
-          try {
-            const r = await fetch("https://" + hostname + pathname + search, {
-              method: "GET",
-              headers: hopHeaders,
-              redirect: "manual",
-              signal: hc.signal,
-            });
-            clearTimeout(ht);
-            if (r && r.webSocket) upstreamResponse = r;
-          } catch (_) {
-            clearTimeout(ht);
-          }
+        if (!upstreamResponse) {
+          upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500);
         }
         if (!upstreamResponse) {
           return new Response(
-            JSON.stringify({ error: "ws_proxy_failed", hop: wsHop }),
-            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "X-Worker-Rev": "ws-hop-v1" } }
+            JSON.stringify({ error: "ws_proxy_failed" }),
+            { status: 504, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } }
           );
         }
 
@@ -281,16 +262,22 @@ export default {
         }
 
         proxyHeaders.set("Connection", "close");
+        const apiFallbackUrl = "https://" + targetHost + ":" + env.DEFAULT_V6_PORT + pathname + search;
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
         const bodyBuf = hasBody ? await request.arrayBuffer() : undefined;
         let upstreamResponse = null;
         let lastErr = null;
 
-        for (let a = 0; a < 4; a++) {
+        const apiCandidates = [
+          { url: targetUrl.toString(), ms: 3500 },
+          { url: apiFallbackUrl, ms: 3000 },
+          { url: apiFallbackUrl, ms: 3000 },
+        ];
+        for (const cand of apiCandidates) {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort("upstream_timeout"), 6000);
+          const timer = setTimeout(() => controller.abort("upstream_timeout"), cand.ms);
           try {
-            upstreamResponse = await fetch(targetUrl.toString(), {
+            upstreamResponse = await fetch(cand.url, {
               method: request.method,
               headers: proxyHeaders,
               body: hasBody ? bodyBuf : undefined,
@@ -299,7 +286,7 @@ export default {
               signal: controller.signal,
             });
             clearTimeout(timer);
-            break;
+            if (upstreamResponse) break;
           } catch (err) {
             clearTimeout(timer);
             lastErr = err;
