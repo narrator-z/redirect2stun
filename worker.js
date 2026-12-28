@@ -74,8 +74,9 @@ export default {
         }
 
         const fallbackTargetUrl = (env.FALLBACK_ORIGIN || "https://narratorz.duckdns.org:8443") + pathname + search;
-        const tryFetchWs = async (uStr, timeoutMs) => {
+        const tryFetchWs = async (uStr, timeoutMs, isFallback) => {
           const headers = new Headers(proxyHeaders);
+          if (isFallback) headers.set("X-Origin-Target-Host", targetHost);
           const keyBytes = crypto.getRandomValues(new Uint8Array(16));
           headers.set("Sec-WebSocket-Key", btoa(String.fromCharCode(...keyBytes)));
           const ctrl = new AbortController();
@@ -98,10 +99,10 @@ export default {
         // STUN 优先，失败回退到同一路由器 Traefik 的直连 HTTPS 端口，避免 Cloudflare 子请求出口到 STUN 映射偶发不通导致握手超时
         let upstreamResponse = await tryFetchWs(targetUrl.toString(), 2000);
         if (!upstreamResponse) {
-          upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500);
+          upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500, true);
         }
         if (!upstreamResponse) {
-          upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500);
+          upstreamResponse = await tryFetchWs(fallbackTargetUrl, 2500, true);
         }
         if (!upstreamResponse) {
           return new Response(
@@ -202,6 +203,7 @@ export default {
           proxyHeaders.set("X-Forwarded-For", clientIP);
         }
 
+        proxyHeaders.delete("X-Origin-Target-Host");
         proxyHeaders.set("Connection", "close");
         const apiFallbackUrl = (env.FALLBACK_ORIGIN || "https://narratorz.duckdns.org:8443") + pathname + search;
         const hasBody = request.method !== "GET" && request.method !== "HEAD";
@@ -210,17 +212,19 @@ export default {
         let lastErr = null;
 
         const apiCandidates = [
-          { url: targetUrl.toString(), ms: 2500 },
-          { url: apiFallbackUrl, ms: 2500 },
-          { url: apiFallbackUrl, ms: 2500 },
+          { url: targetUrl.toString(), ms: 2500, fb: false },
+          { url: apiFallbackUrl, ms: 2500, fb: true },
+          { url: apiFallbackUrl, ms: 2500, fb: true },
         ];
         for (const cand of apiCandidates) {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort("upstream_timeout"), cand.ms);
           try {
+            const candHeaders = new Headers(proxyHeaders);
+            if (cand.fb) candHeaders.set("X-Origin-Target-Host", targetHost);
             upstreamResponse = await fetch(cand.url, {
               method: request.method,
-              headers: proxyHeaders,
+              headers: candHeaders,
               body: hasBody ? bodyBuf : undefined,
               duplex: hasBody ? "half" : undefined,
               redirect: "manual",
