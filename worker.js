@@ -25,65 +25,6 @@ export default {
         }
       }
 
-      // --- 1.5 免密但经控制面健康自检的 STUN 端口自同步 (并发探测兼容双栈解析) ---
-      if (request.method === "POST" && pathname === "/sync-stun-port") {
-        const revHdr = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Rev": "sync-fb-vps" };
-        try {
-          const body = await request.json();
-          const p = Number(body && body.port);
-          if (!Number.isInteger(p) || p < 1024 || p > 65535) {
-            return new Response("bad port", { status: 400, headers: revHdr });
-          }
-          const mb = String(env.MAIN_DOMAIN_B || "").toLowerCase();
-          const controllers = new Set();
-          const details = [];
-          const healthy = await new Promise((resolve) => {
-            let found = false, finished = 0;
-            const total = 8;
-            const done = (ok) => {
-              if (found) return;
-              if (ok) {
-                found = true;
-                for (const c of controllers) { try { c.abort(); } catch (_) {} }
-                controllers.clear();
-                resolve(true);
-              } else {
-                finished++;
-                if (finished >= total) resolve(false);
-              }
-            };
-            for (let i = 0; i < total; i++) {
-              const ctrl = new AbortController();
-              controllers.add(ctrl);
-              const tm = setTimeout(() => ctrl.abort(), 3500);
-              fetch("https://aav3." + mb + ":" + p + "/api/control/healthz?_s=" + Date.now() + "_" + i, {
-                headers: { "User-Agent": "stun-port-sync" },
-                redirect: "manual",
-                signal: ctrl.signal,
-              }).then(async (r) => {
-                clearTimeout(tm);
-                controllers.delete(ctrl);
-                if (r.status !== 200) { if (details.length < 8) details.push("HTTP " + r.status); return done(false); }
-                const txt = await r.text();
-                if (details.length < 8) details.push("200 " + txt.slice(0, 50));
-                done(txt.includes("aa-control-plane"));
-              }).catch((e) => {
-                clearTimeout(tm);
-                controllers.delete(ctrl);
-                if (details.length < 8) details.push("ERR " + String(e));
-                done(false);
-              });
-            }
-            setTimeout(() => { if (!found) resolve(false); }, 6500);
-          });
-          if (!healthy) return new Response(JSON.stringify({ error: "candidate port not verified", details }), { status: 409, headers: { ...revHdr, "Content-Type": "application/json" } });
-          await env.STUN_HTTPS.put("GLOBAL_V4_PORT", String(p));
-          return new Response("Synced", { status: 200, headers: revHdr });
-        } catch (_) {
-          return new Response("Error", { status: 400, headers: revHdr });
-        }
-      }
-
       // --- 2. 获取目标端口 ---
       const clientIP = request.headers.get("cf-connecting-ip") || "";
       const isV6 = clientIP.includes(":");
